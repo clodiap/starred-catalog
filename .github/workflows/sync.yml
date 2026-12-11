@@ -1,0 +1,56 @@
+name: Sync GitHub stars
+
+on:
+  schedule:
+    # Tous les jours à 04:17 UTC.
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-stars
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      STARS_TOKEN: ${{ secrets.STARS_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check token
+        id: token
+        run: |
+          if [[ -z "$STARS_TOKEN" ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::STARS_TOKEN n'est pas configuré — synchronisation ignorée."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Sync stars and lists
+        if: steps.token.outputs.skip != 'true'
+        run: node scripts/sync-stars.mjs
+
+      - name: Commit updated data
+        if: steps.token.outputs.skip != 'true'
+        run: |
+          if git diff --quiet -- public/data/stars.json; then
+            echo "Aucune modification à committer."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/stars.json
+          git commit -m "chore(data): sync GitHub stars"
+          git push
