@@ -147,6 +147,13 @@ src/
 }
 ```
 
+## Dépannage
+
+- **`502 Bad Gateway` ou `504` pendant la sync** : GitHub limite les réponses GraphQL trop volumineuses. Le script récupère désormais les listes, puis leurs identifiants de dépôts, puis les étoiles en requêtes séparées, avec 3 tentatives automatiques. Relance simplement le workflow.
+- **`GraphQL : ... scope ...` ou listes vides** : vérifie que `STARS_TOKEN` est bien un PAT **classic** avec le scope `read:user`, et non un token fine-grained.
+- **Workflow vert mais site non déployé** : vérifie que **Settings → Pages → Source** est réglé sur **GitHub Actions**.
+- **Avertissement Node.js 20 déprécié** : les workflows utilisent les versions récentes des actions (`checkout@v7`, `setup-node@v7`, etc.).
+
 ## Notes
 
 - Les images de cartes sont chargées à la demande depuis `opengraph.githubassets.com`, avec un fallback dégradé + initiales si une image échoue.

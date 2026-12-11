@@ -16,6 +16,7 @@ const API_URL = 'https://api.github.com/graphql'
 const TOKEN = process.env.STARS_TOKEN || process.env.GITHUB_TOKEN
 const OUT_FILE = process.env.STARS_OUT || join(process.cwd(), 'public/data/stars.json')
 const PAGE_SIZE = 100
+const MAX_ATTEMPTS = 3
 
 const REPO_FRAGMENT = /* GraphQL */ `
   fragment RepoFields on Repository {
@@ -51,13 +52,12 @@ const REPO_FRAGMENT = /* GraphQL */ `
   }
 `
 
-const VIEWER_QUERY = /* GraphQL */ `
-  ${REPO_FRAGMENT}
-  query Viewer($listCursor: String) {
+const LISTS_QUERY = /* GraphQL */ `
+  query Lists($cursor: String) {
     viewer {
       login
       avatarUrl
-      lists(first: ${PAGE_SIZE}, after: $listCursor) {
+      lists(first: ${PAGE_SIZE}, after: $cursor) {
         pageInfo {
           hasNextPage
           endCursor
@@ -68,24 +68,14 @@ const VIEWER_QUERY = /* GraphQL */ `
           slug
           description
           isPrivate
-          items(first: ${PAGE_SIZE}) {
-            pageInfo {
-              hasNextPage
-              endCursor
-            }
-            nodes {
-              ...RepoFields
-            }
-          }
         }
       }
     }
   }
 `
 
-const LIST_ITEMS_QUERY = /* GraphQL */ `
-  ${REPO_FRAGMENT}
-  query ListItems($id: ID!, $cursor: String) {
+const LIST_ITEM_NAMES_QUERY = /* GraphQL */ `
+  query ListItemNames($id: ID!, $cursor: String) {
     node(id: $id) {
       ... on UserList {
         items(first: ${PAGE_SIZE}, after: $cursor) {
@@ -94,7 +84,9 @@ const LIST_ITEMS_QUERY = /* GraphQL */ `
             endCursor
           }
           nodes {
-            ...RepoFields
+            ... on Repository {
+              nameWithOwner
+            }
           }
         }
       }
@@ -126,39 +118,117 @@ const STARS_QUERY = /* GraphQL */ `
   }
 `
 
+const REPOSITORY_QUERY = /* GraphQL */ `
+  ${REPO_FRAGMENT}
+  query Repository($owner: String!, $name: String!) {
+    repository(owner: $owner, name: $name) {
+      ...RepoFields
+    }
+  }
+`
+
+class RetryableError extends Error {}
+
+const LIST_EMOJI = {
+  art: '🎨',
+  black_large_square: '⬛',
+  computer: '💻',
+  earth_africa: '🌍',
+  gem: '💎',
+  globe_with_meridians: '🌐',
+  hammer_and_wrench: '🛠️',
+  iphone: '📱',
+  lock: '🔒',
+  octocat: '🐙',
+  robot: '🤖',
+  rocket: '🚀',
+  sparkles: '✨',
+  star: '⭐',
+  tools: '🧰',
+  zap: '⚡',
+}
+
+/**
+ * GitHub renvoie parfois les noms de listes avec des shortcodes (`:gem:`)
+ * au lieu des emojis. On les rend lisibles pour l'interface.
+ */
+function formatListName(name) {
+  const trimmed = name.trim()
+  const match = trimmed.match(/^:([a-z0-9_+-]+):\s*/i)
+  if (!match) return trimmed
+
+  const emoji = LIST_EMOJI[match[1].toLowerCase()]
+  const rest = trimmed.slice(match[0].length)
+  return emoji ? `${emoji} ${rest}` : rest
+}
+
 function fail(message) {
   console.error(`\n✖ ${message}\n`)
   process.exit(1)
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 async function graphql(query, variables = {}) {
-  const response = await fetch(API_URL, {
-    method: 'POST',
-    headers: {
-      Authorization: `bearer ${TOKEN}`,
-      'Content-Type': 'application/json',
-      'User-Agent': 'starred-catalog',
-    },
-    body: JSON.stringify({ query, variables }),
-  })
+  let lastError = null
 
-  let payload
-  try {
-    payload = await response.json()
-  } catch {
-    throw new Error(`Réponse GitHub illisible (HTTP ${response.status})`)
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await fetch(API_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: `bearer ${TOKEN}`,
+          'Content-Type': 'application/json',
+          'User-Agent': 'starred-catalog',
+        },
+        body: JSON.stringify({ query, variables }),
+        signal: AbortSignal.timeout(60_000),
+      })
+
+      const raw = await response.text()
+      let payload
+      try {
+        payload = JSON.parse(raw)
+      } catch {
+        const preview = raw
+          .replace(/<[^>]*>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 160)
+        throw new RetryableError(
+          `Réponse GitHub illisible (HTTP ${response.status})${preview ? ` : ${preview}` : ''}`,
+        )
+      }
+
+      if (payload.errors?.length) {
+        const details = payload.errors.map((error) => error.message).join(' · ')
+        const hint = /scope|not accessible|forbidden/i.test(details)
+          ? ' Vérifie que STARS_TOKEN est un PAT classic avec le scope read:user.'
+          : ''
+        throw new Error(`GraphQL : ${details}${hint}`)
+      }
+
+      if (!response.ok) {
+        throw new RetryableError(`GitHub a répondu HTTP ${response.status}`)
+      }
+
+      return payload.data
+    } catch (error) {
+      lastError = error
+      const retryable =
+        error instanceof RetryableError ||
+        (error instanceof Error &&
+          ['TimeoutError', 'AbortError', 'TypeError'].includes(error.name))
+
+      if (!retryable || attempt === MAX_ATTEMPTS) break
+      console.warn(`  … erreur temporaire (${error.message}), nouvelle tentative…`)
+      await sleep(1000 * attempt)
+    }
   }
 
-  if (payload.errors?.length) {
-    const details = payload.errors.map((error) => error.message).join(' · ')
-    throw new Error(`GraphQL : ${details}`)
-  }
-
-  if (!response.ok) {
-    throw new Error(`GitHub a répondu HTTP ${response.status}`)
-  }
-
-  return payload.data
+  throw lastError instanceof Error ? lastError : new Error(String(lastError))
 }
 
 function toRepo(node, starredAt) {
@@ -192,7 +262,7 @@ async function fetchLists() {
   let cursor = null
 
   do {
-    const data = await graphql(VIEWER_QUERY, { listCursor: cursor })
+    const data = await graphql(LISTS_QUERY, { cursor })
     viewer = data.viewer
     lists.push(...data.viewer.lists.nodes)
     cursor = data.viewer.lists.pageInfo.hasNextPage
@@ -203,19 +273,19 @@ async function fetchLists() {
   return { lists, viewer }
 }
 
-async function fetchCompleteListItems(list) {
-  const items = [...list.items.nodes]
-  let cursor = list.items.pageInfo.hasNextPage ? list.items.pageInfo.endCursor : null
+async function fetchListItemNames(list) {
+  const names = []
+  let cursor = null
 
-  while (cursor) {
-    const data = await graphql(LIST_ITEMS_QUERY, { id: list.id, cursor })
+  do {
+    const data = await graphql(LIST_ITEM_NAMES_QUERY, { id: list.id, cursor })
     const connection = data.node?.items
     if (!connection) break
-    items.push(...connection.nodes)
+    names.push(...connection.nodes.map((node) => node.nameWithOwner))
     cursor = connection.pageInfo.hasNextPage ? connection.pageInfo.endCursor : null
-  }
+  } while (cursor)
 
-  return items
+  return names
 }
 
 async function fetchAllStars() {
@@ -232,6 +302,16 @@ async function fetchAllStars() {
   return stars
 }
 
+async function fetchRepository(nameWithOwner) {
+  const separator = nameWithOwner.indexOf('/')
+  if (separator === -1) return null
+
+  const owner = nameWithOwner.slice(0, separator)
+  const name = nameWithOwner.slice(separator + 1)
+  const data = await graphql(REPOSITORY_QUERY, { owner, name })
+  return data.repository
+}
+
 async function main() {
   if (!TOKEN) {
     fail(
@@ -243,23 +323,27 @@ async function main() {
   console.log('→ Lecture du compte et des listes GitHub…')
 
   const { lists, viewer } = await fetchLists()
-
   const publicLists = lists.filter((list) => !list.isPrivate)
+
   const membership = new Map()
   const itemsByList = new Map()
+  let membershipCount = 0
 
   for (const list of publicLists) {
-    const items = await fetchCompleteListItems(list)
-    itemsByList.set(list.slug, items)
-    for (const repo of items) {
-      if (repo.isPrivate) continue
-      const existing = membership.get(repo.nameWithOwner) ?? []
+    const names = await fetchListItemNames(list)
+    itemsByList.set(list.slug, names)
+    membershipCount += names.length
+
+    for (const name of names) {
+      const existing = membership.get(name) ?? []
       if (!existing.includes(list.slug)) existing.push(list.slug)
-      membership.set(repo.nameWithOwner, existing)
+      membership.set(name, existing)
     }
   }
 
-  console.log(`→ ${publicLists.length} liste(s) publique(s). Lecture des étoiles…`)
+  console.log(
+    `→ ${publicLists.length} liste(s) publique(s), ${membershipCount} entrée(s). Lecture des étoiles…`,
+  )
 
   const stars = await fetchAllStars()
   const repos = new Map()
@@ -269,10 +353,20 @@ async function main() {
     repos.set(edge.node.nameWithOwner, toRepo(edge.node, edge.starredAt))
   }
 
-  for (const list of publicLists) {
-    for (const node of itemsByList.get(list.slug) ?? []) {
-      if (node.isPrivate || repos.has(node.nameWithOwner)) continue
-      repos.set(node.nameWithOwner, toRepo(node, null))
+  const missing = new Set()
+  for (const names of itemsByList.values()) {
+    for (const name of names) {
+      if (!repos.has(name)) missing.add(name)
+    }
+  }
+
+  if (missing.size > 0) {
+    console.log(`→ ${missing.size} dépôt(s) de liste à récupérer séparément…`)
+    for (const name of missing) {
+      const node = await fetchRepository(name)
+      if (node && !node.isPrivate) {
+        repos.set(node.nameWithOwner, toRepo(node, null))
+      }
     }
   }
 
@@ -293,7 +387,7 @@ async function main() {
     totalStars: repos.size,
     lists: publicLists.map((list) => ({
       id: list.id,
-      name: list.name,
+      name: formatListName(list.name),
       slug: list.slug,
       description: list.description,
       isPrivate: false,
