@@ -9,6 +9,7 @@
  * (les listes GitHub ne sont pas exposées par l'API REST).
  */
 
+import { createHash } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
@@ -52,11 +53,23 @@ const REPO_FRAGMENT = /* GraphQL */ `
   }
 `
 
-const LISTS_QUERY = /* GraphQL */ `
-  query Lists($cursor: String) {
+const FINGERPRINT_QUERY = /* GraphQL */ `
+  query Fingerprint($cursor: String) {
     viewer {
       login
       avatarUrl
+      starredRepositories(
+        first: 1
+        orderBy: { field: STARRED_AT, direction: DESC }
+      ) {
+        totalCount
+        edges {
+          starredAt
+          node {
+            nameWithOwner
+          }
+        }
+      }
       lists(first: ${PAGE_SIZE}, after: $cursor) {
         pageInfo {
           hasNextPage
@@ -68,6 +81,8 @@ const LISTS_QUERY = /* GraphQL */ `
           slug
           description
           isPrivate
+          lastAddedAt
+          updatedAt
         }
       }
     }
@@ -256,21 +271,57 @@ function toRepo(node, starredAt) {
   }
 }
 
-async function fetchLists() {
+/**
+ * Requête légère pour savoir si quelque chose a changé côté utilisateur :
+ * nombre d'étoiles, dernière étoile ajoutée, métadonnées des listes.
+ */
+async function fetchFingerprint() {
   const lists = []
   let viewer = null
+  let starCount = 0
+  let latestStar = null
   let cursor = null
 
   do {
-    const data = await graphql(LISTS_QUERY, { cursor })
+    const data = await graphql(FINGERPRINT_QUERY, { cursor })
     viewer = data.viewer
+
+    const stars = data.viewer.starredRepositories
+    starCount = stars.totalCount
+    const firstEdge = stars.edges[0]
+    latestStar = firstEdge
+      ? { starredAt: firstEdge.starredAt, nameWithOwner: firstEdge.node.nameWithOwner }
+      : null
+
     lists.push(...data.viewer.lists.nodes)
     cursor = data.viewer.lists.pageInfo.hasNextPage
       ? data.viewer.lists.pageInfo.endCursor
       : null
   } while (cursor)
 
-  return { lists, viewer }
+  const state = {
+    login: viewer.login,
+    starCount,
+    latestStar,
+    lists: lists
+      .filter((list) => !list.isPrivate)
+      .map((list) => ({
+        id: list.id,
+        name: list.name,
+        slug: list.slug,
+        description: list.description,
+        lastAddedAt: list.lastAddedAt,
+        updatedAt: list.updatedAt,
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+  }
+
+  const fingerprint = createHash('sha256')
+    .update(JSON.stringify(state))
+    .digest('hex')
+    .slice(0, 16)
+
+  return { fingerprint, lists, viewer }
 }
 
 async function fetchListItemNames(list) {
@@ -320,9 +371,29 @@ async function main() {
   }
 
   const startedAt = Date.now()
-  console.log('→ Lecture du compte et des listes GitHub…')
+  const forceFull = (process.env.STARS_FORCE_FULL ?? 'true') !== 'false'
 
-  const { lists, viewer } = await fetchLists()
+  let previous = null
+  try {
+    previous = JSON.parse(await readFile(OUT_FILE, 'utf8'))
+  } catch {
+    // Pas encore de fichier : première synchronisation.
+  }
+
+  console.log('→ Vérification des nouveautés GitHub…')
+  const { fingerprint, lists, viewer } = await fetchFingerprint()
+
+  if (!forceFull && previous && !previous.demo && previous.fingerprint === fingerprint) {
+    console.log('\n✔ Rien de nouveau (aucune étoile ni liste modifiée).\n')
+    return
+  }
+
+  if (!forceFull && previous && !previous.demo) {
+    console.log('→ Nouveauté détectée, synchronisation complète…')
+  } else {
+    console.log('→ Synchronisation complète…')
+  }
+
   const publicLists = lists.filter((list) => !list.isPrivate)
 
   const membership = new Map()
@@ -383,6 +454,7 @@ async function main() {
 
   const catalog = {
     syncedAt: new Date().toISOString(),
+    fingerprint,
     viewer: viewer ? { login: viewer.login, avatarUrl: viewer.avatarUrl } : null,
     totalStars: repos.size,
     lists: publicLists.map((list) => ({
@@ -398,25 +470,6 @@ async function main() {
       const bTime = Date.parse(b.starredAt ?? '') || 0
       return bTime - aTime || a.nameWithOwner.localeCompare(b.nameWithOwner)
     }),
-  }
-
-  let previous = null
-  try {
-    previous = JSON.parse(await readFile(OUT_FILE, 'utf8'))
-  } catch {
-    // Pas encore de fichier : première synchronisation.
-  }
-
-  const unchanged =
-    previous &&
-    !previous.demo &&
-    previous.viewer?.login === catalog.viewer?.login &&
-    JSON.stringify(previous.lists) === JSON.stringify(catalog.lists) &&
-    JSON.stringify(previous.repos) === JSON.stringify(catalog.repos)
-
-  if (unchanged) {
-    console.log(`\n✔ Aucun changement (${catalog.totalStars} dépôts déjà à jour).\n`)
-    return
   }
 
   await mkdir(dirname(OUT_FILE), { recursive: true })

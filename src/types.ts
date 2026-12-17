@@ -32,6 +32,7 @@ export type RepoList = {
 
 export type Catalog = {
   syncedAt: string
+  fingerprint?: string
   demo?: boolean
   viewer: {
     login: string

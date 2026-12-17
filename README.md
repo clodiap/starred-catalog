@@ -1,4 +1,4 @@
-# Starred — mon catalogue GitHub
+# My GitHub Stars
 
 Un catalogue statique de mes dépôts étoilés sur GitHub, classé par **listes GitHub**, avec recherche, filtres et exploration visuelle sous forme de cartes.
 
@@ -12,7 +12,7 @@ Le site est généré avec **Vite + React + TypeScript + Tailwind CSS**, et les 
 - Tri par étoiles, date d'ajout aux favoris, dernière mise à jour ou nom
 - État des filtres dans l'URL (`?q=react&lists=frontend,tools&sort=stars`)
 - Lecture aléatoire, raccourci `/` pour la recherche, responsive, thème sombre
-- Synchronisation quotidienne automatique (et manuelle) via GitHub Actions
+- Synchronisation automatique via GitHub Actions : vérification toutes les 10 minutes, synchronisation complète quotidienne (et manuelle)
 
 ## Stack
 
@@ -70,7 +70,9 @@ Le script écrit `public/data/stars.json` :
 1. Pousse le projet sur GitHub.
 2. Dans **Settings → Secrets and variables → Actions**, ajoute un secret nommé `STARS_TOKEN` avec le token créé plus haut.
 3. Dans **Settings → Pages**, choisis **Source : GitHub Actions**.
-4. Le workflow `Sync GitHub stars` tourne chaque jour à 04:17 UTC (et peut être lancé manuellement depuis l'onglet Actions). Il commit le JSON mis à jour, ce qui déclenche le workflow `Deploy to GitHub Pages`.
+4. Le workflow `Sync GitHub stars` vérifie toutes les 10 minutes si une étoile ou une liste a changé (empreinte légère : nombre d'étoiles, dernière étoile ajoutée, métadonnées des listes). Si c'est le cas, il fait la synchronisation complète, commit `public/data/stars.json` et déclenche le déploiement GitHub Pages. Une synchronisation complète est aussi forcée chaque jour à 04:17 UTC et à chaque lancement manuel depuis l'onglet Actions.
+
+> GitHub Actions peut retarder les crons de quelques minutes (voire les ignorer en cas de forte charge) : compte donc quelques minutes après avoir ajouté une étoile. Le cron de 04:17 UTC rattrape de toute façon les modifications chaque jour.
 
 Le premier déploiement peut aussi être lancé à la main depuis **Actions → Deploy to GitHub Pages → Run workflow**.
 
@@ -102,7 +104,7 @@ Si tu veux tout de même afficher un dépôt privé, rends-le public ou adapte `
 
 ```
 .github/workflows/
-  sync.yml               # cron quotidien + lancement manuel
+  sync.yml               # vérification toutes les 10 min, full quotidien, lancement manuel
   deploy.yml             # build Vite + publication Pages
 scripts/
   sync-stars.mjs         # récupération GraphQL → public/data/stars.json
@@ -119,6 +121,7 @@ src/
 ```jsonc
 {
   "syncedAt": "2026-12-11T12:00:00.000Z",
+  "fingerprint": "a1b2c3d4e5f60718",
   "viewer": { "login": "clodiap", "avatarUrl": "…" },
   "totalStars": 42,
   "lists": [

@@ -40,10 +40,9 @@ export function Hero({ catalog, languageCount }: HeroProps) {
         </div>
 
         <h1 className="mt-4 text-[2.1rem] leading-[1.05] font-semibold tracking-[-0.03em] text-balance sm:text-5xl">
-          Tes étoiles GitHub,
-          <br className="hidden sm:block" />{' '}
+          My{' '}
           <span className="bg-gradient-to-r from-accent via-fuchsia-300 to-cyan bg-clip-text text-transparent">
-            enfin explorables.
+            GitHub Stars
           </span>
         </h1>
 

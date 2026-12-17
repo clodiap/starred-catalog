@@ -2,12 +2,15 @@ name: Sync GitHub stars
 
 on:
   schedule:
-    # Tous les jours à 04:17 UTC.
+    # Vérification légère toutes les 10 minutes.
+    - cron: '*/10 * * * *'
+    # Synchronisation complète quotidienne à 04:17 UTC.
     - cron: '17 4 * * *'
   workflow_dispatch:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: sync-stars
@@ -19,6 +22,8 @@ jobs:
     timeout-minutes: 15
     env:
       STARS_TOKEN: ${{ secrets.STARS_TOKEN }}
+      # Une synchronisation complète est forcée chaque jour et à la demande.
+      STARS_FORCE_FULL: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '17 4 * * *' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -43,9 +48,11 @@ jobs:
         run: node scripts/sync-stars.mjs
 
       - name: Commit updated data
+        id: commit
         if: steps.token.outputs.skip != 'true'
         run: |
           if git diff --quiet -- public/data/stars.json; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "Aucune modification à committer."
             exit 0
           fi
@@ -55,3 +62,12 @@ jobs:
           git add public/data/stars.json
           git commit -m "chore(data): sync GitHub stars"
           git push
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      # Les pushes faits avec GITHUB_TOKEN ne déclenchent pas les workflows
+      # `on: push` : on lance donc le déploiement explicitement.
+      - name: Trigger Pages deployment
+        if: steps.token.outputs.skip != 'true' && steps.commit.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"

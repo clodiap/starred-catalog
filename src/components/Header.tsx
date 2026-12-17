@@ -72,13 +72,8 @@ export function Header({
           <span className="relative grid size-9 place-items-center rounded-xl bg-gradient-to-br from-accent-strong to-fuchsia-500 shadow-[0_0_24px_-6px_rgba(139,92,246,0.9)] transition group-hover:scale-105">
             <Star className="size-[18px] fill-white/90 text-white" />
           </span>
-          <span className="block">
-            <span className="block text-[15px] leading-none font-semibold tracking-tight">
-              Starred
-            </span>
-            <span className="mt-1 block text-[10px] leading-none font-medium tracking-[0.18em] text-white/35 uppercase">
-              catalog
-            </span>
+          <span className="block text-[14px] leading-tight font-semibold tracking-tight sm:text-[15px]">
+            My GitHub Stars
           </span>
         </a>
 
